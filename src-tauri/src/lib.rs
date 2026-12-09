@@ -9,7 +9,7 @@ mod scan;
 mod size;
 
 use base64::Engine;
-use model::{CleanOutcome, CleanReport, DriveInfo, Finding, Progress, ScanResult, Selection};
+use model::{CleanOutcome, CleanReport, DriveInfo, Finding, ScanResult, Selection};
 use std::collections::HashSet;
 use std::process::Command;
 use std::sync::Mutex;
@@ -48,12 +48,12 @@ async fn scan(drive: Option<String>, app: tauri::AppHandle, state: State<'_, App
     }
     let d = drive.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        scan::run(&d, |stage, detail| {
-            let _ = app.emit("progress", Progress { stage: stage.into(), detail: detail.into() });
+        scan::run(&d, |progress| {
+            let _ = app.emit("progress", progress);
         })
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())??;
     *state.findings.lock().unwrap() = result.findings.clone();
     *state.drive.lock().unwrap() = drive;
     Ok(result)
@@ -193,7 +193,13 @@ fn save_poster(png_base64: String) -> Result<String, String> {
 /// `diskbreeze --scan-json` prints a scan as JSON; handy for testing and bug reports.
 pub fn scan_json(drive: Option<&str>) -> String {
     let drive = scan::normalize(drive.unwrap_or(&paths::profile_drive()));
-    serde_json::to_string_pretty(&scan::run(&drive, |_, _| {})).unwrap_or_default()
+    match scan::run(&drive, |_| {}) {
+        Ok(result) => serde_json::to_string_pretty(&result).unwrap_or_default(),
+        Err(err) => {
+            eprintln!("Scan failed: {err}");
+            String::new()
+        }
+    }
 }
 
 /// `diskbreeze --list-drives` prints the drives the picker would show.

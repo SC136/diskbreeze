@@ -1,9 +1,33 @@
 use crate::catalog;
 use crate::detect::{apps, bigfiles, docker, downloads, onedrive, projects, recycle_bin, steam, wsl};
-use crate::model::{DiskInfo, DriveInfo, Finding, ScanResult};
+use crate::model::{DiskInfo, DriveInfo, Progress, ScanResult};
 use crate::paths;
+use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
+use std::sync::LazyLock;
 use std::time::Instant;
 use sysinfo::Disks;
+
+// Scans recurse through large folders using Rayon. Limit all of that work
+// together so the scan leaves disk bandwidth available for other apps.
+static SCAN_POOL: LazyLock<Result<ThreadPool, ThreadPoolBuildError>> =
+    LazyLock::new(|| ThreadPoolBuilder::new().num_threads(2).build());
+
+const PROFILE_STEPS: &[(&str, &str)] = &[
+    ("catalog", "Checking known space hogs…"),
+    ("projects", "Looking for old code projects…"),
+    ("downloads", "Looking through Downloads…"),
+    ("onedrive", "Checking OneDrive…"),
+    ("docker", "Checking Docker and WSL…"),
+    ("apps", "Listing installed programs…"),
+    ("steam", "Checking Steam games…"),
+    ("bin", "Measuring the Recycle Bin…"),
+];
+const DATA_STEPS: &[(&str, &str)] = &[
+    ("projects", "Looking for old code projects…"),
+    ("bigfiles", "Looking for big old files…"),
+    ("steam", "Checking Steam games…"),
+    ("bin", "Measuring the Recycle Bin…"),
+];
 
 /// "d", "D:", "d:\" -> "D:"
 pub fn normalize(drive: &str) -> String {
@@ -54,49 +78,63 @@ pub fn disk_info(drive: &str) -> DiskInfo {
 /// The drive holding the user's profile also gets the app-cache catalog and Downloads (they
 /// live in the profile). Any other drive is searched for old projects, big loose files, Steam
 /// games and its own Recycle Bin.
-pub fn run(drive: &str, progress: impl Fn(&str, &str) + Sync) -> ScanResult {
+pub fn run(drive: &str, progress: impl Fn(Progress) + Sync) -> Result<ScanResult, String> {
+    let pool = SCAN_POOL.as_ref().map_err(|err| err.to_string())?;
+    Ok(pool.install(|| scan_drive(drive, &progress)))
+}
+
+fn scan_drive(drive: &str, progress: &impl Fn(Progress)) -> ScanResult {
     let started = Instant::now();
     let drive = normalize(drive);
     let disk = disk_info(&drive);
     let has_profile = drive.eq_ignore_ascii_case(&paths::profile_drive());
-    let mut findings: Vec<Finding> = vec![];
+    let steps = if has_profile { PROFILE_STEPS } else { DATA_STEPS };
+    let mut findings = Vec::new();
+    let mut active_projects = 0;
+    let mut stale_projects = 0;
 
-    if has_profile {
-        progress("catalog", "Checking known space hogs…");
-        findings.extend(catalog::findings(catalog::WINDOWS));
+    for (completed, &(stage, detail)) in steps.iter().enumerate() {
+        progress(Progress {
+            stage: stage.into(),
+            detail: detail.into(),
+            completed,
+            total: steps.len(),
+        });
+        match stage {
+            "catalog" => findings.extend(catalog::findings(catalog::WINDOWS)),
+            "projects" => {
+                let scan = projects::detect(&projects::default_roots(&drive));
+                active_projects = scan.active;
+                stale_projects = scan.stale;
+                findings.extend(scan.finding);
+            }
+            "downloads" => findings.extend(downloads::detect()),
+            "onedrive" => findings.extend(onedrive::detect()),
+            "docker" => {
+                findings.extend(docker::detect());
+                findings.extend(wsl::detect());
+            }
+            "apps" => findings.extend(apps::detect()),
+            "bigfiles" => findings.extend(bigfiles::detect(&drive)),
+            "steam" => findings.extend(steam::detect(&drive)),
+            "bin" => findings.extend(recycle_bin::detect(&drive)),
+            _ => unreachable!("unknown scan step: {stage}"),
+        }
     }
 
-    progress("projects", "Looking for old code projects…");
-    let scan = projects::detect(&projects::default_roots(&drive));
-    findings.extend(scan.finding);
-
-    if has_profile {
-        progress("downloads", "Looking through Downloads…");
-        findings.extend(downloads::detect());
-        progress("onedrive", "Checking OneDrive…");
-        findings.extend(onedrive::detect());
-        progress("docker", "Checking Docker and WSL…");
-        findings.extend(docker::detect());
-        findings.extend(wsl::detect());
-        progress("apps", "Listing installed programs…");
-        findings.extend(apps::detect());
-    } else {
-        progress("bigfiles", "Looking for big old files…");
-        findings.extend(bigfiles::detect(&drive));
-    }
-
-    progress("steam", "Checking Steam games…");
-    findings.extend(steam::detect(&drive));
-
-    progress("bin", "Measuring the Recycle Bin…");
-    findings.extend(recycle_bin::detect(&drive));
+    progress(Progress {
+        stage: "finalizing".into(),
+        detail: "Preparing results…".into(),
+        completed: steps.len(),
+        total: steps.len(),
+    });
 
     findings.sort_by(|a, b| b.bytes.cmp(&a.bytes));
     ScanResult {
         disk,
         findings,
-        active_projects: scan.active,
-        stale_projects: scan.stale,
+        active_projects,
+        stale_projects,
         took_ms: started.elapsed().as_millis() as u64,
     }
 }

@@ -1,4 +1,4 @@
-import type { CleanProgress, CleanReport, DriveInfo, Finding, HistoryEntry, ScanResult, Selection, UpdateInfo } from "./types";
+import type { CleanProgress, CleanReport, DriveInfo, Finding, HistoryEntry, ScanProgress, ScanResult, Selection, UpdateInfo } from "./types";
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -78,11 +78,11 @@ export async function listDrives(): Promise<DriveInfo[]> {
   return mockDrives;
 }
 
-export async function scan(drive: string, onProgress: (detail: string) => void): Promise<ScanResult> {
+export async function scan(drive: string, onProgress: (progress: ScanProgress) => void): Promise<ScanResult> {
   if (inTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     const { listen } = await import("@tauri-apps/api/event");
-    const off = await listen<{ detail: string }>("progress", (e) => onProgress(e.payload.detail));
+    const off = await listen<ScanProgress>("progress", (e) => onProgress(e.payload));
     try {
       return await invoke<ScanResult>("scan", { drive });
     } finally {
@@ -92,18 +92,20 @@ export async function scan(drive: string, onProgress: (detail: string) => void):
   const data = drive !== "C:";
   const steps = data
     ? ["Looking for old code projects…", "Looking for big old files…", "Checking Steam games…", "Measuring the Recycle Bin…"]
-    : ["Checking known space hogs…", "Looking for old code projects…", "Looking through Downloads…", "Measuring the Recycle Bin…"];
-  for (const d of steps) {
-    onProgress(d);
+    : ["Checking known space hogs…", "Looking for old code projects…", "Looking through Downloads…",
+      "Checking OneDrive…", "Checking Docker and WSL…", "Listing installed programs…", "Checking Steam games…", "Measuring the Recycle Bin…"];
+  for (const [completed, detail] of steps.entries()) {
+    onProgress({ detail, completed, total: steps.length });
     await sleep(500);
   }
+  onProgress({ detail: "Preparing results…", completed: steps.length, total: steps.length });
   const d = mockDrives.find((x) => x.letter === drive) ?? mockDrives[0];
   return {
     disk: { mount: `${d.letter}\\`, total: d.total, free: d.free },
     findings: data ? mockDataFindings : mockFindings,
     activeProjects: data ? 3 : 27,
     staleProjects: data ? 14 : 192,
-    tookMs: 2000,
+    tookMs: steps.length * 500,
   };
 }
 

@@ -16,9 +16,10 @@ import {
 } from "./api";
 import { darkTheme, lightTheme } from "./theme";
 import { TitleBar } from "./TitleBar";
-import type { CleanProgress, CleanReport, DriveInfo, Finding, HistoryEntry, ScanResult, Selection, Tier, UpdateInfo } from "./types";
+import type { CleanProgress, CleanReport, DriveInfo, Finding, HistoryEntry, ScanProgress, ScanResult, Selection, Tier, UpdateInfo } from "./types";
 
 const AUTO_UPDATE_KEY = "diskbreeze.autoUpdate";
+const storeBuild = import.meta.env.VITE_DISKBREEZE_STORE === "1";
 const autoUpdateOn = () => {
   try { return localStorage.getItem(AUTO_UPDATE_KEY) !== "off"; } catch { return true; }
 };
@@ -61,7 +62,7 @@ function useDarkMode() {
 export default function App() {
   const dark = useDarkMode();
   const [phase, setPhase] = useState<Phase>("idle");
-  const [progress, setProgress] = useState("");
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [cleanProgress, setCleanProgress] = useState<CleanProgress | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -79,7 +80,7 @@ export default function App() {
 
   useEffect(() => {
     appVersion().then(setVersion).catch(() => {});
-    if (autoUpdate) checkForUpdate().then(setUpdate);
+    if (!storeBuild && autoUpdate) checkForUpdate().then(setUpdate);
     // Only look once at startup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -121,10 +122,11 @@ export default function App() {
 
   async function startScan(d: string = drive) {
     setDrive(d);
+    setScanProgress(null);
     setPhase("scanning");
     setError(null);
     try {
-      const r = await scan(d, setProgress);
+      const r = await scan(d, setScanProgress);
       setResult(r);
       setChecked(safeIds(r));
       setExcluded({});
@@ -257,13 +259,17 @@ export default function App() {
         {phase === "idle" && (
           <footer className="about">
             <Caption1 className="muted">{APP_NAME} {version && `v${version}`}</Caption1>
-            <Button appearance="transparent" size="small" onClick={checkNow}>Check for updates</Button>
-            {updateNote && <Caption1 className="muted">{updateNote}</Caption1>}
-            <Checkbox size="medium" checked={autoUpdate} onChange={(_, d) => toggleAutoUpdate(!!d.checked)} label="Check on startup" />
+            {!storeBuild && (
+              <>
+                <Button appearance="transparent" size="small" onClick={checkNow}>Check for updates</Button>
+                {updateNote && <Caption1 className="muted">{updateNote}</Caption1>}
+                <Checkbox size="medium" checked={autoUpdate} onChange={(_, d) => toggleAutoUpdate(!!d.checked)} label="Check on startup" />
+              </>
+            )}
           </footer>
         )}
         {showHistory && <HistoryDialog onClose={() => setShowHistory(false)} />}
-        {phase === "scanning" && <Busy label={progress || "Starting…"} />}
+        {phase === "scanning" && <Scanning progress={scanProgress} />}
         {phase === "cleaning" && <Cleaning progress={cleanProgress} />}
         {showResults && (
           <Results
@@ -413,10 +419,27 @@ function DriveSwitcher({ drives, value, onPick }: { drives: DriveInfo[]; value: 
   );
 }
 
-function Busy({ label }: { label: string }) {
+function Scanning({ progress }: { progress: ScanProgress | null }) {
+  const runningStep = progress && progress.completed < progress.total;
   return (
     <main className="center">
-      <Spinner size="large" label={label} />
+      <div className="clean-progress">
+        <Subtitle2 as="h1">Scanning</Subtitle2>
+        <div className="clean-progress-status" role="status">
+          <Body1>{progress?.detail ?? "Starting…"}</Body1>
+          {runningStep && <Caption1 className="muted">Step {progress.completed + 1} of {progress.total}</Caption1>}
+        </div>
+        {progress ? (
+          <div className="scan-segments" role="progressbar" aria-label="Scan progress"
+            aria-valuemin={0} aria-valuenow={progress.completed} aria-valuemax={progress.total}
+            aria-valuetext={`${progress.completed} of ${progress.total} steps finished`}>
+            {Array.from({ length: progress.total }, (_, index) => (
+              <span key={index} className={index < progress.completed ? "complete" : undefined} />
+            ))}
+          </div>
+        ) : <ProgressBar aria-label="Starting scan" />}
+        <Caption1 className="muted">Scanning large folders may briefly slow down your PC.</Caption1>
+      </div>
     </main>
   );
 }

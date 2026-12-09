@@ -43,6 +43,11 @@ export interface CleanProgress {
   total: number;
   current: string | null;
 }
+export interface ScanProgress {
+  detail: string;
+  completed: number;
+  total: number;
+}
 
 export interface HistoryOutcome {
   name: string;

@@ -215,6 +215,8 @@ pub struct CleanReport {
 pub struct Progress {
     pub stage: String,
     pub detail: String,
+    pub completed: usize,
+    pub total: usize,
 }
 
 #[derive(Clone, Serialize)]

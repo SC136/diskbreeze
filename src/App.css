@@ -44,6 +44,9 @@ html, body, #root { height: 100%; margin: 0; }
 .clean-progress { width: min(100%, 420px); display: grid; gap: 12px; text-align: left; }
 .clean-progress h1 { justify-self: center; }
 .clean-progress-status { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.scan-segments { display: flex; gap: 4px; }
+.scan-segments > span { flex: 1; height: 6px; border-radius: 3px; background: var(--colorNeutralBackground5); }
+.scan-segments > .complete { background: var(--colorBrandBackground); }
 .lead { max-width: 54ch; color: var(--colorNeutralForeground2); }
 
 .free { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 10px; flex-wrap: wrap; }
