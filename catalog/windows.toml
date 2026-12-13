@@ -189,6 +189,7 @@ what = "Packages Flutter and Dart downloaded."
 after = "Run flutter pub get in each project again. Globally activated Dart tools need re-activating."
 action = "command"
 command = "dart pub cache clean --force"
+fallback = "contents"
 
 [[item]]
 id = "electron-cache"

@@ -33,7 +33,10 @@ fn clean_one(f: &Finding) -> CleanOutcome {
     }
     // When the saving can't be read off a folder (component store, WSL disks), compare the
     // drive's free space instead.
-    let drive = f.items.first().and_then(|i| paths::drive_of(Path::new(&i.path))).unwrap_or_else(paths::profile_drive);
+    let drive = match &f.plan {
+        Plan::EmptyRecycleBin(d) => d.clone(),
+        _ => f.items.first().and_then(|i| paths::drive_of(Path::new(&i.path))).unwrap_or_else(paths::profile_drive),
+    };
     let by_free_space = matches!(f.plan, Plan::Admin { .. }) && targets.is_empty();
     let free_before = scan::disk_info(&drive).free;
     let before: u64 = targets.iter().map(|p| size::size_of(p)).sum();
@@ -41,7 +44,13 @@ fn clean_one(f: &Finding) -> CleanOutcome {
     let after: u64 = targets.iter().map(|p| size::size_of(p)).sum();
     let free_delta = || scan::disk_info(&drive).free.saturating_sub(free_before);
     let mut freed = match &f.plan {
-        Plan::EmptyRecycleBin(_) => f.bytes,
+        Plan::EmptyRecycleBin(_) => {
+            if result.is_ok() {
+                f.bytes
+            } else {
+                0
+            }
+        }
         _ if by_free_space => free_delta(),
         // System files can share disk space with other files (hard links, compression), so what
         // they add up to can be more than the drive gets back. Claim only what was gained.
@@ -159,7 +168,7 @@ fn empty_dir(dir: &Path, min_age_days: u32) {
     for e in rd.flatten() {
         if min_age_days > 0 {
             let newest = size::newest_mtime(&e.path(), &[], 6, 5_000)
-                .or_else(|| e.metadata().and_then(|m| m.modified()).ok());
+                .or_else(|| fs::symlink_metadata(e.path()).and_then(|m| m.modified()).ok());
             if newest.map(size::days_since).unwrap_or(u64::MAX) < min_age_days as u64 {
                 continue;
             }
@@ -233,5 +242,42 @@ mod tests {
         };
         execute(&plan).unwrap();
         assert!(junk.exists() && fs::read_dir(&junk).unwrap().count() == 0);
+    }
+
+    #[test]
+    fn failing_command_without_fallback_preserves_store() {
+        use crate::model::{Item, Tier};
+        let d = tempfile::tempdir().unwrap();
+        let store = d.path().join("pnpm-store");
+        fs::create_dir_all(&store).unwrap();
+        let pkg = store.join("pkg.tgz");
+        fs::write(&pkg, b"keep me").unwrap();
+
+        let plan = Plan::Command {
+            cmd: "definitely-not-a-real-command-xyz".into(),
+            fallback: None,
+        };
+        let finding = Finding {
+            id: "pnpm-store".into(),
+            name: "pnpm store".into(),
+            category: "Developer caches".into(),
+            tier: Tier::Safe,
+            what: String::new(),
+            after: None,
+            how: None,
+            open: None,
+            bytes: 7,
+            selectable: false,
+            estimate: false,
+            items: vec![Item { path: store.to_string_lossy().into_owned(), bytes: 7, note: None, open: None }],
+            recycles: false,
+            action: plan.summary(),
+            plan,
+        };
+
+        let outcome = clean_one(&finding);
+        assert!(!outcome.ok, "failing command without fallback must surface an error");
+        assert!(outcome.message.is_some(), "error message must be surfaced");
+        assert!(pkg.exists(), "store files must survive intact");
     }
 }
